@@ -23,6 +23,8 @@ import {
 import { SafeAreaProvider, SafeAreaView, useSafeAreaInsets } from "react-native-safe-area-context";
 import Svg, { Defs, LinearGradient as SvgGradient, Path, Stop } from "react-native-svg";
 import HomeScreen from "./src/HomeScreen";
+import { completionCount, dayKey, habitsOn, pointsFor, streakOf, weekAverage, weekLabels, weekScores } from "./src/pulse";
+import { usePulse } from "./src/usePulse";
 
 const localWallpaper = require("./assets/wallpaper.png");
 const API = process.env.EXPO_PUBLIC_API_URL || "";
@@ -79,28 +81,9 @@ function Glass({ children, style, borderRadius = 20 }) {
   );
 }
 
-function dayKey(offset = 0) {
-  const date = new Date();
-  date.setDate(date.getDate() - offset);
-  return date.toISOString().split("T")[0];
-}
-
-function scoreOf(ids) {
-  return Math.round(((ids || []).length / 7) * 100);
-}
-
-function streakOf(history) {
-  let streak = 0;
-  for (let i = 0; i < 365; i += 1) {
-    if ((history[dayKey(i)] || []).length >= 4) streak += 1;
-    else break;
-  }
-  return streak;
-}
-
-function WellnessWave({ data, color, height = 120 }) {
+function WellnessWave({ data, color, height = 120, peak }) {
   const chartWidth = width - 80;
-  const max = Math.max(...data, 100);
+  const max = Math.max(peak || 0, 1);
   if (!data || data.length < 2) return null;
   const points = data.map((value, index) => ({
     x: (index / (data.length - 1)) * chartWidth,
@@ -135,22 +118,17 @@ export default function App() {
   const [tab, setTab] = useState("Home");
   const [settings, setSettings] = useState(false);
   const [wallpaperId, setWallpaperId] = useState("default");
-  const [history, setHistory] = useState({});
   const [name, setName] = useState("there");
 
   useEffect(() => {
     (async () => {
-      const [done, wall, raw, storedName] = await Promise.all([
+      const [done, wall, storedName] = await Promise.all([
         AsyncStorage.getItem("onboarding-done"),
         AsyncStorage.getItem("wallpaper-id"),
-        AsyncStorage.getItem("clarity-data"),
         AsyncStorage.getItem("user-name"),
       ]);
       setOnboarded(done === "yes");
       if (wall) setWallpaperId(wall);
-      if (raw) {
-        try { setHistory(JSON.parse(raw).history || {}); } catch {}
-      }
       if (storedName) setName(storedName);
       setReady(true);
     })();
@@ -203,8 +181,8 @@ export default function App() {
         {wallpaper.source ? <Image source={wallpaper.source} style={StyleSheet.absoluteFill} resizeMode="cover" /> : null}
         <View style={[StyleSheet.absoluteFill, { backgroundColor: "rgba(0,0,0,0.4)" }]} pointerEvents="none" />
         {tab === "Home" && !settings && <HomeScreen onSettingsPress={() => setSettings(true)} />}
-        {tab === "Coach" && !settings && <CoachScreen name={name} history={history} />}
-        {tab === "Stats" && !settings && <StatsScreen history={history} />}
+        {tab === "Coach" && !settings && <CoachScreen name={name} />}
+        {tab === "Stats" && !settings && <StatsScreen />}
         {tab === "Premium" && !settings && <PremiumScreen />}
         {settings && (
           <SettingsScreen
@@ -244,19 +222,24 @@ export default function App() {
   );
 }
 
-function CoachScreen({ name, history }) {
+function CoachScreen({ name }) {
   const insets = useSafeAreaInsets();
+  const pulse = usePulse();
   const [messages, setMessages] = useState([]);
   const [input, setInput] = useState("");
   const [loading, setLoading] = useState(false);
   const [keyboard, setKeyboard] = useState(false);
   const scrollRef = useRef(null);
-  const todayScore = scoreOf(history[dayKey()] || []);
-  const streak = streakOf(history);
+  const todayScore = pulse ? pointsFor(pulse) : 0;
+  const streak = pulse ? streakOf(pulse) : 0;
+  const doneToday = pulse ? habitsOn(pulse, true).map((habit) => habit.label).join(", ") || "none" : "none";
+  const openToday = pulse ? habitsOn(pulse, false).map((habit) => habit.label).join(", ") || "none" : "none";
 
   useEffect(() => {
-    const show = Keyboard.addListener("keyboardWillShow", () => setKeyboard(true));
-    const hide = Keyboard.addListener("keyboardWillHide", () => setKeyboard(false));
+    const showName = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
+    const hideName = Platform.OS === "ios" ? "keyboardWillHide" : "keyboardDidHide";
+    const show = Keyboard.addListener(showName, () => setKeyboard(true));
+    const hide = Keyboard.addListener(hideName, () => setKeyboard(false));
     return () => { show.remove(); hide.remove(); };
   }, []);
 
@@ -278,7 +261,7 @@ function CoachScreen({ name, history }) {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          system: `You are Clarity Coach. Science-grounded, never preachy, max 150 words. Streak ${streak} days. Today's score ${todayScore}/100.`,
+          system: `You are Clarity Coach. Science-grounded, never preachy, max 150 words. Streak ${streak} days. Today's pulse is ${todayScore} points. Done today: ${doneToday}. Still open: ${openToday}.`,
           messages: next.slice(-6),
         }),
       });
@@ -375,19 +358,24 @@ function CoachScreen({ name, history }) {
   );
 }
 
-function StatsScreen({ history }) {
-  const streak = streakOf(history);
-  const chartData = Array.from({ length: 7 }, (_, index) => scoreOf(history[dayKey(6 - index)] || []));
-  const thisWeek = Array.from({ length: 7 }, (_, index) => (history[dayKey(index)] || []).length).reduce((a, b) => a + b, 0);
-  const lastWeek = Array.from({ length: 7 }, (_, index) => (history[dayKey(index + 7)] || []).length).reduce((a, b) => a + b, 0);
+function StatsScreen() {
+  const pulse = usePulse();
+  const streak = pulse ? streakOf(pulse) : 0;
+  const chartData = pulse ? weekScores(pulse) : [0, 0, 0, 0, 0, 0, 0];
+  const chartPeak = Math.max(...chartData, 1);
+  const chartAvg = pulse ? weekAverage(pulse) : 0;
+  const labels = weekLabels();
+  const thisWeek = pulse ? completionCount(pulse, 0, 6) : 0;
+  const lastWeek = pulse ? completionCount(pulse, 7, 13) : 0;
   const weekChange = lastWeek > 0 ? Math.round(((thisWeek - lastWeek) / lastWeek) * 100) : 0;
+  const todayCount = pulse ? (pulse.byDay[dayKey()] || []).length : 0;
   const date = new Date().toLocaleDateString("en-US", { weekday: "long", day: "numeric", month: "long" });
   const statList = [
-    { label: "Current Streak", val: String(streak), unit: "DAYS", tw: thisWeek + "/49", lw: lastWeek + "/49" },
+    { label: "Current Streak", val: String(streak), unit: "DAYS", tw: thisWeek + " done", lw: lastWeek + " done" },
     { label: "Steps Today", val: "0", unit: "STEPS", tw: "—", lw: "—" },
     { label: "Sleep Last Night", val: "0.0", unit: "HRS", tw: "—", lw: "—" },
-    { label: "Habits This Week", val: String(thisWeek), unit: "/ 49", tw: (weekChange >= 0 ? "+" : "") + weekChange + "%", lw: lastWeek + "/49" },
-    { label: "Today Completion", val: String((history[dayKey()] || []).length), unit: "DONE", tw: (history[dayKey()] || []).length ? "Active" : "—", lw: "—" },
+    { label: "Habits This Week", val: String(thisWeek), unit: "DONE", tw: (weekChange >= 0 ? "+" : "") + weekChange + "%", lw: lastWeek + " done" },
+    { label: "Today Completion", val: String(todayCount), unit: "DONE", tw: todayCount ? "Active" : "—", lw: "—" },
   ];
 
   return (
@@ -404,11 +392,11 @@ function StatsScreen({ history }) {
               <Feather name="chevron-right" size={18} color="rgba(255,255,255,0.4)" />
             </View>
             <View style={stats.chartArea}>
-              <WellnessWave data={chartData} color="#f6ad55" />
-              <WellnessWave data={chartData.map((value) => value * 50)} color="#f687b3" />
+              <WellnessWave data={chartData.map(() => chartAvg)} color="#f687b3" peak={chartPeak} />
+              <WellnessWave data={chartData} color="#22d3ee" peak={chartPeak} />
             </View>
             <View style={stats.daysRow}>
-              {["MON", "TUE", "WED", "THU", "FRI", "SAT", "SUN"].map((day) => <Text key={day} style={stats.dayText}>{day}</Text>)}
+              {labels.map((day, index) => <Text key={`${day}-${index}`} style={stats.dayText}>{day}</Text>)}
             </View>
           </Glass>
           <View style={stats.sectionHeader}><Text style={stats.sectionTitle}>Awards</Text></View>
