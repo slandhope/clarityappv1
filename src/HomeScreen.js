@@ -1,44 +1,21 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import { Feather } from "@expo/vector-icons";
 import { LinearGradient } from "expo-linear-gradient";
-import { useEffect, useState } from "react";
 import { Dimensions, ScrollView, StyleSheet, Text, TouchableOpacity, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import Svg, { Path } from "react-native-svg";
+import { habitsOn, pointsFor, weekAverage, weekScores } from "./pulse";
+import { toggleHabit, usePulse } from "./usePulse";
 
 const { width } = Dimensions.get("window");
 const ACCENT = "#c4b5fd";
 const GRADIENT = ["#8b5cf6", "#e879f9"];
-const KEY = "clarity-pulse-habits";
 
-const STARTER = [
-  { id: "water", label: "Drink a full glass of water", tip: "Stay hydrated and help your body relax", points: 2, emoji: "💧", done: false },
-  { id: "nap", label: "Take a power nap", tip: "Recharge with a short snooze, but set an alarm to avoid oversleeping", points: 4, emoji: "😴", done: false },
-  { id: "sun", label: "morning sunlight exposure", tip: "Boost your mood and energy by spending 10 minutes outside in natural sunlight as soon as you wake up", points: 10, emoji: "☀️", done: false },
-  { id: "meditate", label: "10 min evening meditation", tip: "improve sleep quality by practicing meditation before bed", points: 15, emoji: "🙏", done: false },
-  { id: "walk", label: "Take a short walk", tip: "", points: 8, emoji: "🚶", done: true },
-  { id: "read", label: "read before bed", tip: "", points: 8, emoji: "📖", done: true },
-  { id: "fruit", label: "eat a serving of fruits", tip: "", points: 10, emoji: "🍓", done: true },
-  { id: "reflect", label: "write down daily reflection", tip: "", points: 10, emoji: "✍️", done: true },
-  { id: "stretch", label: "stretch for 5 minutes", tip: "", points: 8, emoji: "🧘", done: true },
-  { id: "air", label: "step outside for fresh air", tip: "", points: 10, emoji: "🌿", done: true },
-  { id: "tidy", label: "tidy your space for 5 minutes", tip: "", points: 10, emoji: "✨", done: true },
-];
-
-function dayKey(offset = 0) {
-  const date = new Date();
-  date.setDate(date.getDate() - offset);
-  return date.toISOString().split("T")[0];
-}
-
-function SparkLine({ data, color, w, h }) {
+function SparkLine({ data, color, w, h, peak }) {
   if (!data || data.length < 2) return null;
-  const max = Math.max(...data, 1);
-  const min = Math.min(...data, 0);
-  const range = max - min || 1;
+  const max = Math.max(peak || 0, 1);
   const points = data.map((value, index) => {
     const x = (index / (data.length - 1)) * w;
-    const y = h - ((value - min) / range) * (h - 8) - 4;
+    const y = h - (value / max) * (h - 8) - 4;
     return `${x},${y}`;
   });
   return (
@@ -49,37 +26,15 @@ function SparkLine({ data, color, w, h }) {
 }
 
 export default function HomeScreen({ onSettingsPress }) {
-  const [habits, setHabits] = useState(STARTER);
-  const [scores, setScores] = useState({});
+  const pulse = usePulse();
+  if (!pulse) return <SafeAreaView style={{ flex: 1 }} edges={["top"]} />;
 
-  useEffect(() => {
-    AsyncStorage.getItem(KEY).then((raw) => {
-      if (!raw) return;
-      try {
-        const data = JSON.parse(raw);
-        if (data.habits) setHabits(data.habits);
-        if (data.scores) setScores(data.scores);
-      } catch {}
-    });
-  }, []);
-
-  useEffect(() => {
-    AsyncStorage.setItem(KEY, JSON.stringify({ habits, scores })).catch(() => {});
-  }, [habits, scores]);
-
-  const open = habits.filter((habit) => !habit.done);
-  const done = habits.filter((habit) => habit.done);
-  const score = done.reduce((sum, habit) => sum + habit.points, 0);
-  const previous = Array.from({ length: 7 }, (_, index) => scores[dayKey(index + 1)] || 0);
-  const avg = Math.round(previous.reduce((sum, value) => sum + value, 0) / 7);
-  const chart = previous.slice().reverse();
-  const rise = chart.map((value, index) => value || Math.round((score * (index + 1)) / 7));
-  const flat = chart.map((value) => Math.max(2, Math.round(value * 0.15)));
-
-  function toggle(id) {
-    setHabits((current) => current.map((habit) => (habit.id === id ? { ...habit, done: !habit.done } : habit)));
-    setScores((current) => ({ ...current, [dayKey()]: score }));
-  }
+  const open = habitsOn(pulse, false);
+  const done = habitsOn(pulse, true);
+  const score = pointsFor(pulse);
+  const chart = weekScores(pulse);
+  const avg = weekAverage(pulse);
+  const peak = Math.max(...chart, 1);
 
   const date = new Date().toLocaleDateString("en-US", { weekday: "long", month: "short", day: "numeric" });
 
@@ -113,9 +68,9 @@ export default function HomeScreen({ onSettingsPress }) {
             </View>
           </View>
           <View style={styles.chart}>
-            <SparkLine data={flat} color="#fb7185" w={width - 80} h={70} />
+            <SparkLine data={chart.map(() => avg)} color="#fb7185" w={width - 80} h={70} peak={peak} />
             <View style={StyleSheet.absoluteFill}>
-              <SparkLine data={rise} color="#22d3ee" w={width - 80} h={70} />
+              <SparkLine data={chart} color="#22d3ee" w={width - 80} h={70} peak={peak} />
             </View>
           </View>
         </View>
@@ -123,13 +78,13 @@ export default function HomeScreen({ onSettingsPress }) {
         <View style={styles.card}>
           <View style={styles.cardHeader}>
             <Text style={styles.cardTitle}>✦  TODAYS HABITS</Text>
-            <Text style={styles.cardPct}>{done.length}/{habits.length}</Text>
+            <Text style={styles.cardPct}>{done.length}/{pulse.habits.length}</Text>
           </View>
           <View style={styles.progressTrack}>
-            <LinearGradient colors={GRADIENT} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.progressFill, { width: `${habits.length ? (done.length / habits.length) * 100 : 0}%` }]} />
+            <LinearGradient colors={GRADIENT} start={{ x: 0, y: 0 }} end={{ x: 1, y: 0 }} style={[styles.progressFill, { width: `${pulse.habits.length ? (done.length / pulse.habits.length) * 100 : 0}%` }]} />
           </View>
           {open.map((habit) => (
-            <TouchableOpacity key={habit.id} onPress={() => toggle(habit.id)} activeOpacity={0.7} style={styles.habitRow}>
+            <TouchableOpacity key={habit.id} onPress={() => toggleHabit(habit.id)} activeOpacity={0.7} style={styles.habitRow}>
               <View style={styles.habitCheck} />
               <Text style={styles.habitEmoji}>{habit.emoji}</Text>
               <View style={{ flex: 1 }}>
@@ -143,7 +98,7 @@ export default function HomeScreen({ onSettingsPress }) {
             <View style={styles.doneBlock}>
               <Text style={styles.doneLabel}>✓  COMPLETED TODAY</Text>
               {done.map((habit) => (
-                <TouchableOpacity key={habit.id} onPress={() => toggle(habit.id)} style={styles.habitRow}>
+                <TouchableOpacity key={habit.id} onPress={() => toggleHabit(habit.id)} style={styles.habitRow}>
                   <LinearGradient colors={GRADIENT} style={styles.habitCheckDone}>
                     <Feather name="check" size={12} color="#fff" />
                   </LinearGradient>
